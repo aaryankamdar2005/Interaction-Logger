@@ -1328,10 +1328,18 @@ function renderLogin() {
       document.getElementById('loginUsername').value = u.username;
       badge.style.display = 'block';
       badge.innerHTML = `
-        <div class="user-badge-inner">
-          <strong>👤 ${escapeHtml(u.full_name)}</strong>
-          <span>(@${escapeHtml(u.username)}) &bull; Age: ${escapeHtml(u.age_group || 'All Ages')}</span>
+        <div class="user-badge-inner" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div>
+            <strong>👤 ${escapeHtml(u.full_name)}</strong>
+            <span>(@${escapeHtml(u.username)}) &bull; Age: ${escapeHtml(u.age_group || 'All Ages')}</span>
+          </div>
+          <button class="secondary btn-xs" id="quickViewMetricsBtn" type="button" style="font-size:11.5px; font-weight:700; padding:4px 10px; border-radius:6px; color:var(--blue); border-color:var(--blue);">📊 View My Previous Metrics</button>
         </div>`;
+      document.getElementById('quickViewMetricsBtn')?.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        renderMyMetricsPage(u.username);
+      });
     } else {
       badge.style.display = 'none';
     }
@@ -3774,6 +3782,317 @@ function renderNasaTlxAssessment(endedEarly = false) {
   saveParticipantState();
 }
 
+function renderParticipantCognitiveMetricsMarkup(cliData) {
+  if (!cliData || !cliData.participant) {
+    return `<article class="card panel" style="padding:28px; text-align:center;"><p>No cognitive telemetry records available yet.</p></article>`;
+  }
+  const p = cliData.participant;
+  const c = cliData.cli || {};
+  const m = cliData.modalities || {};
+  const status = String(p.session_status || 'completed');
+  const statusClass = status === 'online' ? 'online' : status === 'ended' || status === 'completed' ? 'ended' : 'not-started';
+  const initial = (p.full_name || 'U').charAt(0).toUpperCase();
+
+  const eye = m.eye || {};
+  const facial = m.facial || {};
+  const behavior = m.behavior || {};
+  const nasa = m.nasa_tlx || {};
+  const perf = m.performance || {};
+  const counts = cliData.telemetry_counts || {};
+
+  return `
+    <div class="participant-metrics-container" style="animation: fadeIn 0.3s ease;">
+      <!-- Profile Banner -->
+      <div class="admin-user-profile-banner" style="margin-bottom:20px;">
+        <div class="admin-user-profile-info">
+          <div class="admin-user-avatar">${escapeHtml(initial)}</div>
+          <div>
+            <div class="section-label" style="margin-bottom:4px; color:var(--blue);">YOUR COGNITIVE ASSESSMENT PROFILE</div>
+            <h2 style="margin:0 0 6px; font-size:22px; font-weight:700;">${escapeHtml(p.full_name)} <span style="font-size:15px; color:var(--muted); font-weight:400;">(${escapeHtml(p.participant_id)})</span></h2>
+            <div class="admin-user-meta-tags">
+              <span class="admin-user-tag">🎓 Domain: <strong>${escapeHtml(p.domain || 'General')}</strong></span>
+              <span class="admin-user-tag">👤 Age Cohort: <strong>${escapeHtml(p.age_group || '—')}</strong></span>
+              <span class="admin-user-tag">🤖 AI Familiarity: <strong>${escapeHtml(p.ai_familiarity || '—')}</strong></span>
+              <span class="admin-user-tag">⏱️ Active Time: <strong>${escapeHtml(p.time_spent_formatted || '—')}</strong></span>
+              <span class="participant-status ${statusClass}" style="font-size:12px;">${escapeHtml(status)}</span>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <button class="secondary btn-sm" id="printParticipantMetricsBtn" type="button">🖨️ Print Metrics Report</button>
+        </div>
+      </div>
+
+      <!-- Cognitive Load Scorecard Grid -->
+      <div class="admin-user-scorecard-grid">
+        <article class="admin-cli-kpi-card">
+          <span class="kpi-label">Average Cognitive Load Index (CLI)</span>
+          <div class="kpi-value-row">
+            <span class="kpi-number" style="color:${c.tier_color || 'var(--blue)'}">${Number(c.average_cli ?? 50.0).toFixed(1)}</span>
+            <span class="kpi-unit">/ 100</span>
+          </div>
+          <div style="margin-top:8px;">
+            <span class="kpi-badge ${c.badge_class || 'badge-moderate'}">${escapeHtml(c.strain_tier || 'Moderate')}</span>
+          </div>
+          <small style="color:var(--muted); margin-top:6px; font-size:11.5px;">Empirical Multimodal Score: 0 to 100 CLI</small>
+        </article>
+
+        <article class="admin-cli-kpi-card">
+          <span class="kpi-label">Baseline vs End CLI (Task-Induced Change)</span>
+          <div class="kpi-value-row">
+            <span class="kpi-number">${Number(c.baseline_cli ?? 45.0).toFixed(1)}</span>
+            <span class="kpi-unit" style="margin:0 4px;">➔</span>
+            <span class="kpi-number" style="color:var(--blue)">${Number(c.end_cli ?? 55.0).toFixed(1)}</span>
+          </div>
+          <div style="margin-top:8px;">
+            <span class="kpi-badge ${(c.absolute_change ?? 0) >= 0 ? 'badge-high' : 'badge-flow'}">
+              ${(c.absolute_change ?? 0) >= 0 ? `+${c.absolute_change}` : c.absolute_change} pts (${(c.percentage_change ?? 0) >= 0 ? `+${c.percentage_change}` : c.percentage_change}%)
+            </span>
+          </div>
+          <small style="color:var(--muted); margin-top:6px; font-size:11.5px;">Cognitive workload shift across session</small>
+        </article>
+
+        <article class="admin-cli-kpi-card">
+          <span class="kpi-label">Peak Workload Spike</span>
+          <div class="kpi-value-row">
+            <span class="kpi-number" style="color:#f59e0b">${Number(c.peak_cli ?? 65.0).toFixed(1)}</span>
+            <span class="kpi-unit">/ 100</span>
+          </div>
+          <div style="margin-top:8px;">
+            <span class="kpi-badge badge-high">Highest Recorded Second</span>
+          </div>
+          <small style="color:var(--muted); margin-top:6px; font-size:11.5px;">Maximum mental demand saturation</small>
+        </article>
+
+        <article class="admin-cli-kpi-card">
+          <span class="kpi-label">Cognitive Strain Trend</span>
+          <div class="kpi-value-row">
+            <span class="kpi-number" style="color:${c.trend_color || '#3b82f6'}">${escapeHtml(c.trend_icon || '=')}</span>
+            <span style="font-size:17px; font-weight:700; color:${c.trend_color || '#3b82f6'}; margin-left:6px;">${escapeHtml(c.trend_status || 'Steady Equilibrium')}</span>
+          </div>
+          <div style="margin-top:8px;">
+            <span class="kpi-badge badge-moderate">Slope: ${Number(c.trend_slope ?? 0).toFixed(3)}</span>
+          </div>
+          <small style="color:var(--muted); margin-top:6px; font-size:11.5px;">Trajectory across consecutive tasks</small>
+        </article>
+      </div>
+
+      <!-- Five Modalities Grid -->
+      <div class="detail-page-heading" style="margin-top:16px;">
+        <div>
+          <div class="section-label">MULTIMODAL SENSOR CONTRIBUTION BREAKDOWN</div>
+          <p style="margin:2px 0 0; font-size:13px; color:var(--muted);">Empirical formula: <code>CLI(t) = 100 × [ 0.30·E + 0.10·F + 0.15·M + 0.25·N + 0.20·P ]</code></p>
+        </div>
+      </div>
+
+      <div class="admin-modalities-grid" style="margin-bottom:24px;">
+        <!-- Modality E: Eye Tracking -->
+        <article class="admin-modality-card">
+          <div>
+            <div class="admin-modality-header">
+              <strong>👁️ ${escapeHtml(eye.label || 'Ocular Load (E)')}</strong>
+              <small>${escapeHtml(eye.weight || '30%')}</small>
+            </div>
+            <div class="admin-modality-score" style="color:var(--blue)">${eye.score_pct ?? 0}%</div>
+            <div class="admin-cli-mini-bar" style="width:100%;max-width:none;height:6px;margin-bottom:10px;">
+              <i style="width:${eye.score_pct ?? 0}%;background:var(--blue)"></i>
+            </div>
+          </div>
+          <div class="admin-modality-details">
+            <div>Mean Eye Aspect Ratio (EAR): <strong>${eye.mean_ear ?? '—'}</strong></div>
+            <div>Mean PERCLOS (Fatigue): <strong>${eye.mean_perclos ?? '—'}</strong></div>
+            <div>Blink Events: <strong>${eye.blink_count ?? 0}</strong> | Saccades: <strong>${eye.saccade_count ?? 0}</strong></div>
+            <div>Telemetry Samples: <strong>${eye.samples ?? 0}</strong></div>
+          </div>
+        </article>
+
+        <!-- Modality F: Facial Affect -->
+        <article class="admin-modality-card">
+          <div>
+            <div class="admin-modality-header">
+              <strong>😊 ${escapeHtml(facial.label || 'Facial Affect (F)')}</strong>
+              <small>${escapeHtml(facial.weight || '10%')}</small>
+            </div>
+            <div class="admin-modality-score" style="color:#7d64ff">${facial.score_pct ?? 0}%</div>
+            <div class="admin-cli-mini-bar" style="width:100%;max-width:none;height:6px;margin-bottom:10px;">
+              <i style="width:${facial.score_pct ?? 0}%;background:#7d64ff"></i>
+            </div>
+          </div>
+          <div class="admin-modality-details">
+            <div>Dominant Expression: <strong style="text-transform:capitalize;">${escapeHtml(facial.dominant_emotion || 'neutral')}</strong></div>
+            <div>Strained / Tension Frames: <strong>${facial.strained_count ?? 0}</strong></div>
+            <div>Focused / Neutral Frames: <strong>${facial.focused_count ?? 0}</strong></div>
+            <div>Processed Video Frames: <strong>${facial.frames ?? 0}</strong></div>
+          </div>
+        </article>
+
+        <!-- Modality M: Behavioral Friction -->
+        <article class="admin-modality-card">
+          <div>
+            <div class="admin-modality-header">
+              <strong>⌨️ ${escapeHtml(behavior.label || 'Behavioral Friction (M)')}</strong>
+              <small>${escapeHtml(behavior.weight || '15%')}</small>
+            </div>
+            <div class="admin-modality-score" style="color:#f59e0b">${behavior.score_pct ?? 0}%</div>
+            <div class="admin-cli-mini-bar" style="width:100%;max-width:none;height:6px;margin-bottom:10px;">
+              <i style="width:${behavior.score_pct ?? 0}%;background:#f59e0b"></i>
+            </div>
+          </div>
+          <div class="admin-modality-details">
+            <div>Thinking Pause Average: <strong>${behavior.avg_pause_seconds ?? 0}s</strong></div>
+            <div>Backspace Corrections: <strong>${behavior.backspace_count ?? 0}</strong></div>
+            <div>Cursor Distance Traveled: <strong>${behavior.cursor_distance_px ?? 0} px</strong></div>
+            <div>Scroll Operations: <strong>${behavior.scroll_count ?? 0}</strong></div>
+          </div>
+        </article>
+
+        <!-- Modality N: NASA-TLX Workload -->
+        <article class="admin-modality-card">
+          <div>
+            <div class="admin-modality-header">
+              <strong>📋 ${escapeHtml(nasa.label || 'NASA-TLX Workload (N)')}</strong>
+              <small>${escapeHtml(nasa.weight || '25%')}</small>
+            </div>
+            <div class="admin-modality-score" style="color:#10b981">${nasa.score_pct ?? 0}%</div>
+            <div class="admin-cli-mini-bar" style="width:100%;max-width:none;height:6px;margin-bottom:10px;">
+              <i style="width:${nasa.score_pct ?? 0}%;background:#10b981"></i>
+            </div>
+          </div>
+          <div class="admin-modality-details">
+            <div>Overall Workload Rating: <strong>${nasa.overall_score ?? '—'} / 10</strong></div>
+            <div>Mental Demand: <strong>${nasa.mental_demand ?? '—'}</strong> | Temporal: <strong>${nasa.temporal_demand ?? '—'}</strong></div>
+            <div>Effort: <strong>${nasa.effort ?? '—'}</strong> | Frustration: <strong>${nasa.frustration ?? '—'}</strong></div>
+            <div>Self-Rated Performance: <strong>${nasa.performance ?? '—'}</strong></div>
+          </div>
+        </article>
+
+        <!-- Modality P: Task Performance -->
+        <article class="admin-modality-card">
+          <div>
+            <div class="admin-modality-header">
+              <strong>🎯 ${escapeHtml(perf.label || 'Task Latency & Output (P)')}</strong>
+              <small>${escapeHtml(perf.weight || '20%')}</small>
+            </div>
+            <div class="admin-modality-score" style="color:#00e5ff">${perf.score_pct ?? 0}%</div>
+            <div class="admin-cli-mini-bar" style="width:100%;max-width:none;height:6px;margin-bottom:10px;">
+              <i style="width:${perf.score_pct ?? 0}%;background:#00e5ff"></i>
+            </div>
+          </div>
+          <div class="admin-modality-details">
+            <div>Tasks Submitted: <strong>${perf.answers_submitted ?? p.answers_submitted ?? 0}</strong></div>
+            <div>Average Solution Latency: <strong>${perf.avg_duration_seconds ?? 0}s</strong></div>
+            <div>Completion Progress: <strong>${p.progress_percent ?? 100}%</strong></div>
+            <div>Assessment Status: <strong>${escapeHtml(status)}</strong></div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Task-by-Task Cognitive Timeline -->
+      <article class="card panel admin-timeline-table-card" style="margin-bottom:20px;">
+        <div class="section-label">TASK-BY-TASK COGNITIVE LOAD PROGRESSION</div>
+        <p style="margin:2px 0 12px; font-size:13px; color:var(--muted);">Tracks your mental fatigue, thinking pauses, and cognitive load score across each solved task.</p>
+        <div class="monitor-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Task #</th>
+                <th>Question ID</th>
+                <th>Cognitive Load (CLI)</th>
+                <th>Strain State</th>
+                <th>Solving Duration</th>
+                <th>Thinking Pauses</th>
+                <th>PAAS Rating</th>
+                <th>AI Assistant</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(cliData.per_question_timeline || []).map(q => `
+                <tr>
+                  <td><strong>Task ${q.task_number}</strong></td>
+                  <td><code>${escapeHtml(q.question_id)}</code></td>
+                  <td><strong style="color:var(--blue)">${q.cli_score}</strong> / 100</td>
+                  <td><span class="kpi-badge ${q.cli_score < 50 ? 'badge-flow' : q.cli_score < 62 ? 'badge-moderate' : q.cli_score < 75 ? 'badge-high' : 'badge-overload'}">${escapeHtml(q.tier)}</span></td>
+                  <td>${q.duration_seconds}s</td>
+                  <td>${q.pause_seconds}s</td>
+                  <td>${q.paas_rating} / 9</td>
+                  <td><span class="admin-user-tag">${escapeHtml(q.llm_used)}</span></td>
+                  <td><span class="participant-status ${q.submitted ? 'online' : 'not-started'}">${q.submitted ? 'Submitted' : 'Pending'}</span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <!-- Telemetry Record Assurance Summary -->
+      <article class="card panel" style="padding:18px 20px;">
+        <div class="section-label">TELEMETRY DATA LOGGED FOR THIS SESSION</div>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:10px;">
+          <span class="admin-user-tag">⏱️ Multimodal Seconds: <strong>${counts.multimodal_seconds ?? 0}</strong></span>
+          <span class="admin-user-tag">👁️ Eye Gaze Samples: <strong>${counts.eye_tracking ?? 0}</strong></span>
+          <span class="admin-user-tag">😊 Facial Frames: <strong>${counts.facial_expression ?? 0}</strong></span>
+          <span class="admin-user-tag">⌨️ Keyboard Cadence: <strong>${counts.keyboard_tracking ?? 0}</strong></span>
+          <span class="admin-user-tag">🖱️ Mouse Trajectory: <strong>${counts.mouse_tracking ?? 0}</strong></span>
+          <span class="admin-user-tag">📋 NASA-TLX Records: <strong>${counts.nasa_tlx ?? 0}</strong></span>
+        </div>
+      </article>
+    </div>
+  `;
+}
+
+async function renderMyMetricsPage(targetIdentifier) {
+  syncRoute('#/my-metrics');
+  clearInterval(monitoringTimer);
+  stopVisionCamera();
+  app.innerHTML = `
+    <div class="role-page">
+      <header class="topbar">
+        <div class="brand"><div class="logo">C</div><div><h1>CogniTrack <span style="color:#38dd9a">AI</span></h1><small>Candidate Cognitive Profile</small></div></div>
+        ${themeToggleMarkup()}
+        <div class="role-actions">
+          <button class="secondary nav-home-btn" id="myMetricsHomeBtn" type="button">🏠 Home</button>
+          <span class="badge">● My Metrics</span>
+        </div>
+      </header>
+      <main class="dashboard-wrap" style="max-width:1160px; margin:0 auto; padding:24px 20px;">
+        <div id="myMetricsContent">
+          <article class="card panel" style="text-align:center; padding:36px;">
+            <div style="font-size:24px; margin-bottom:8px;">⏳</div>
+            <p style="font-weight:600;">Loading your cognitive load metrics & telemetry records…</p>
+          </article>
+        </div>
+      </main>
+    </div>
+  `;
+  document.getElementById('myMetricsHomeBtn').onclick = () => renderLogin();
+
+  const container = document.getElementById('myMetricsContent');
+  try {
+    const ident = targetIdentifier || state.registeredUser?.username || state.participant?.username || state.participant?.participant_id || '';
+    const param = ident ? `?username=${encodeURIComponent(ident)}&participant_id=${encodeURIComponent(ident)}` : '';
+    const token = state.participantSessionToken || '';
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${API_BASE_URL}/participant/my-metrics${param}`, { headers });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'No assessment metrics found for this account.');
+    }
+    const data = await res.json();
+    container.innerHTML = renderParticipantCognitiveMetricsMarkup(data);
+    document.getElementById('printParticipantMetricsBtn')?.addEventListener('click', () => window.print());
+  } catch (err) {
+    container.innerHTML = `
+      <article class="card panel error" style="padding:28px; text-align:center;">
+        <h3 style="margin:0 0 10px;">No Assessment Data Found</h3>
+        <p style="margin:0 0 16px; color:var(--muted);">${escapeHtml(err.message || 'No completed cognitive telemetry records exist for this user yet.')}</p>
+        <button class="primary" id="startAssessmentFromMetricsBtn" type="button">Start an Assessment Now</button>
+      </article>
+    `;
+    document.getElementById('startAssessmentFromMetricsBtn')?.addEventListener('click', () => renderLogin());
+  }
+}
+
 async function finishAssessment(endedEarly) {
   if (state.finishing) return;
   state.finishing = true;
@@ -3795,6 +4114,11 @@ async function finishAssessment(endedEarly) {
   if (activeQuestionId) {
     await flushUnmatchedMultimodalSeconds(activeQuestionId);
   }
+
+  const completedParticipant = state.participant ? { ...state.participant } : null;
+  const completedParticipantToken = state.participantSessionToken || '';
+  const completedParticipantId = completedParticipant?.participant_id || state.participant?.participant_id || '';
+  const completedUsername = completedParticipant?.username || state.registeredUser?.username || '';
 
   let completionError = '';
   try {
@@ -3848,6 +4172,7 @@ async function finishAssessment(endedEarly) {
   clearInterval(monitoringTimer);
   await sendMonitoringHeartbeat(endedEarly ? 'ended' : 'completed').catch(() => {});
   stopVisionCamera();
+  syncRoute('#/summary');
 
   const progress = assessmentProgressSnapshot();
   const userPrompts = state.messages.filter(m => m.role === 'user');
@@ -3856,67 +4181,91 @@ async function finishAssessment(endedEarly) {
   const durationSec = Math.round((Date.now() - new Date(state.sessionStart || Date.now()).getTime()) / 1000);
   const durationFormatted = formatDuration(Math.max(durationSec, 30));
 
-  const candidateId = escapeHtml(state.participant?.participant_id || 'Not assigned');
+  const candidateId = escapeHtml(completedParticipantId || state.participant?.participant_id || 'Not assigned');
   const heading = endedEarly ? 'Assessment Concluded Early' : 'Assessment Completed Successfully';
 
   app.innerHTML = `
     <div class="success-screen">
-      <div class="card success-card completion-hub">
+      <div class="card success-card completion-hub" style="max-width:1160px; width:100%;">
         <div class="success-header">
           <div class="success-icon-animated">✓</div>
           <h1>${heading}</h1>
           <p class="success-sub">All dynamic collaboration tasks, multimodal telemetry streams, and cognitive workload verifications have been permanently recorded.</p>
         </div>
 
-        <div class="completion-grid">
-          <!-- Card 1: Candidate Profile -->
-          <article class="completion-card">
-            <div class="card-kicker">CANDIDATE PROFILE</div>
-            <h3>${escapeHtml(state.participant?.full_name || 'Participant')}</h3>
-            <div class="completion-detail-row"><span>Candidate ID:</span> <strong>${candidateId}</strong></div>
-            <div class="completion-detail-row"><span>Username:</span> <strong>${escapeHtml(state.participant?.username || state.registeredUser?.username || 'Guest')}</strong></div>
-            <div class="completion-detail-row"><span>Domain:</span> <strong>${escapeHtml(state.participant?.domain || 'General')}</strong></div>
-            <div class="completion-detail-row"><span>Age Cohort:</span> <strong>${escapeHtml(state.participant?.age_group || 'All Ages')}</strong></div>
-            <div class="completion-detail-row"><span>AI Familiarity:</span> <strong>${escapeHtml(state.participant?.ai_familiarity || 'Intermediate')}</strong></div>
-          </article>
+        <!-- Completion View Toggle Tabs -->
+        <div class="completion-view-tabs" style="display:flex; justify-content:center; gap:12px; margin: 16px 0 24px;">
+          <button class="primary toggle-tab-btn active" id="tabOverviewBtn" type="button" style="padding:10px 22px; font-weight:700;">📋 Session Overview</button>
+          <button class="secondary toggle-tab-btn" id="tabMetricsBtn" type="button" style="padding:10px 22px; font-weight:700; border-color:var(--blue); color:var(--blue);">📊 My Cognitive Load Metrics</button>
+        </div>
 
-          <!-- Card 2: Collaboration Stats -->
-          <article class="completion-card">
-            <div class="card-kicker">TASK PERFORMANCE</div>
-            <h3>Collaboration Summary</h3>
-            <div class="completion-detail-row"><span>Tasks Completed:</span> <strong style="color:var(--green)">${progress.answered} / ${progress.total}</strong></div>
-            <div class="completion-detail-row"><span>Tasks Skipped:</span> <strong>${progress.skipped}</strong></div>
-            <div class="completion-detail-row"><span>Session Duration:</span> <strong>${durationFormatted}</strong></div>
-            <div class="completion-detail-row"><span>Primary AI Model:</span> <strong>${escapeHtml(state.selectedLLM || 'Groq')}</strong></div>
-            <div class="completion-detail-row"><span>AI Response Feedback:</span> <strong>👍 ${thumbsUpCount} &nbsp;·&nbsp; 👎 ${thumbsDownCount}</strong></div>
-          </article>
+        <!-- Panel 1: Session Overview -->
+        <div id="completionOverviewPanel">
+          <div class="completion-grid">
+            <!-- Card 1: Candidate Profile -->
+            <article class="completion-card">
+              <div class="card-kicker">CANDIDATE PROFILE</div>
+              <h3>${escapeHtml(completedParticipant?.full_name || state.participant?.full_name || 'Participant')}</h3>
+              <div class="completion-detail-row"><span>Candidate ID:</span> <strong>${candidateId}</strong></div>
+              <div class="completion-detail-row"><span>Username:</span> <strong>${escapeHtml(completedUsername || state.participant?.username || state.registeredUser?.username || 'Guest')}</strong></div>
+              <div class="completion-detail-row"><span>Domain:</span> <strong>${escapeHtml(completedParticipant?.domain || state.participant?.domain || 'General')}</strong></div>
+              <div class="completion-detail-row"><span>Age Cohort:</span> <strong>${escapeHtml(completedParticipant?.age_group || state.participant?.age_group || 'All Ages')}</strong></div>
+              <div class="completion-detail-row"><span>AI Familiarity:</span> <strong>${escapeHtml(completedParticipant?.ai_familiarity || state.participant?.ai_familiarity || 'Intermediate')}</strong></div>
+            </article>
 
-          <!-- Card 3: NASA-TLX Workload -->
-          <article class="completion-card">
-            <div class="card-kicker">NASA-TLX WORKLOAD</div>
-            <h3>Cognitive Load Verification</h3>
-            <div class="completion-detail-row"><span>Pre-Task Baseline:</span> <strong>${baseAvg !== null ? baseAvg.toFixed(1) : '—'} / 10</strong></div>
-            <div class="completion-detail-row"><span>Post-Task Workload:</span> <strong>${postAvg !== null ? postAvg.toFixed(1) : '—'} / 10</strong></div>
-            <div class="completion-detail-row"><span>Workload Delta:</span> <strong class="${deltaClass}">${deltaFormatted} (${pctFormatted})</strong></div>
-            <div class="completion-detail-row"><span>Strain Status:</span> <span class="badge ${strain.pillClass}">${strain.label}</span></div>
-          </article>
+            <!-- Card 2: Collaboration Stats -->
+            <article class="completion-card">
+              <div class="card-kicker">TASK PERFORMANCE</div>
+              <h3>Collaboration Summary</h3>
+              <div class="completion-detail-row"><span>Tasks Completed:</span> <strong style="color:var(--green)">${progress.answered} / ${progress.total}</strong></div>
+              <div class="completion-detail-row"><span>Tasks Skipped:</span> <strong>${progress.skipped}</strong></div>
+              <div class="completion-detail-row"><span>Session Duration:</span> <strong>${durationFormatted}</strong></div>
+              <div class="completion-detail-row"><span>Primary AI Model:</span> <strong>${escapeHtml(state.selectedLLM || 'Groq')}</strong></div>
+              <div class="completion-detail-row"><span>AI Response Feedback:</span> <strong>👍 ${thumbsUpCount} &nbsp;·&nbsp; 👎 ${thumbsDownCount}</strong></div>
+            </article>
 
-          <!-- Card 4: Telemetry Assurance -->
-          <article class="completion-card">
-            <div class="card-kicker">MULTIMODAL TELEMETRY</div>
-            <h3>Research Integrity Verified</h3>
-            <ul class="telemetry-check-list">
-              <li>✓ Eye Tracking Fixations & Gaze Metrics</li>
-              <li>✓ Facial Action Units & Fatigue Landmarks</li>
-              <li>✓ Keyboard Dynamic Cadence Logged</li>
-              <li>✓ Mouse Velocity & Jitter Recorded</li>
-              <li>✓ Prompt Sentiment & Complexity Stored</li>
-            </ul>
+            <!-- Card 3: NASA-TLX Workload -->
+            <article class="completion-card">
+              <div class="card-kicker">NASA-TLX WORKLOAD</div>
+              <h3>Cognitive Load Verification</h3>
+              <div class="completion-detail-row"><span>Pre-Task Baseline:</span> <strong>${baseAvg !== null ? baseAvg.toFixed(1) : '—'} / 10</strong></div>
+              <div class="completion-detail-row"><span>Post-Task Workload:</span> <strong>${postAvg !== null ? postAvg.toFixed(1) : '—'} / 10</strong></div>
+              <div class="completion-detail-row"><span>Workload Delta:</span> <strong class="${deltaClass}">${deltaFormatted} (${pctFormatted})</strong></div>
+              <div class="completion-detail-row"><span>Strain Status:</span> <span class="badge ${strain.pillClass}">${strain.label}</span></div>
+            </article>
+
+            <!-- Card 4: Telemetry Assurance -->
+            <article class="completion-card">
+              <div class="card-kicker">MULTIMODAL TELEMETRY</div>
+              <h3>Research Integrity Verified</h3>
+              <ul class="telemetry-check-list">
+                <li>✓ Eye Tracking Fixations & Gaze Metrics</li>
+                <li>✓ Facial Action Units & Fatigue Landmarks</li>
+                <li>✓ Keyboard Dynamic Cadence Logged</li>
+                <li>✓ Mouse Velocity & Jitter Recorded</li>
+                <li>✓ Prompt Sentiment & Complexity Stored</li>
+              </ul>
+            </article>
+          </div>
+
+          <div style="text-align:center; margin: 24px 0 8px;">
+            <button class="primary" id="openMetricsFromOverviewBtn" type="button" style="font-size:15px; font-weight:700; padding:12px 28px; border-radius:10px; box-shadow:0 4px 16px rgba(47,107,255,0.35);">
+              📊 View My Full Cognitive Metrics Breakdown ➔
+            </button>
+          </div>
+        </div>
+
+        <!-- Panel 2: Detailed Cognitive Metrics (User's metrics only) -->
+        <div id="completionMetricsPanel" style="display:none; text-align:left;">
+          <article class="card panel" style="text-align:center; padding:36px;">
+            <div style="font-size:24px; margin-bottom:8px;">⏳</div>
+            <p style="font-weight:600;">Loading your individual cognitive load metrics…</p>
           </article>
         </div>
 
-        <div class="completion-actions">
+        <div class="completion-actions" style="margin-top:24px;">
           <button class="primary" id="restart" type="button">Return to Login Now</button>
+          <button class="secondary" id="actionViewMetricsBtn" type="button" style="font-weight:700;">📊 My Cognitive Load Metrics</button>
           <button class="secondary" id="printSummaryBtn" type="button">🖨 Print / Save Summary</button>
           <div class="countdown-bar">
             <span>Auto-returning to login in <strong id="countdownSec">60</strong>s</span>
@@ -3949,6 +4298,94 @@ async function finishAssessment(endedEarly) {
   document.getElementById('printSummaryBtn')?.addEventListener('click', () => {
     window.print();
   });
+
+  let metricsLoaded = false;
+  let cachedMetricsData = null;
+
+  const loadAndRenderMetrics = async () => {
+    const panel = document.getElementById('completionMetricsPanel');
+    if (!panel) return;
+    if (!metricsLoaded || !cachedMetricsData) {
+      panel.innerHTML = `
+        <article class="card panel" style="text-align:center; padding:36px;">
+          <div style="font-size:24px; margin-bottom:8px;">⏳</div>
+          <p style="font-weight:600; color:var(--text);">Computing and loading your individual cognitive metrics…</p>
+          <small style="color:var(--muted);">Aggregating multimodal eye tracking, facial affect, keyboard pauses, and NASA-TLX scores.</small>
+        </article>
+      `;
+      try {
+        const pidParam = completedParticipantId ? `?participant_id=${encodeURIComponent(completedParticipantId)}` : (completedUsername ? `?username=${encodeURIComponent(completedUsername)}` : '');
+        const headers = completedParticipantToken ? { Authorization: `Bearer ${completedParticipantToken}` } : {};
+        const res = await fetch(`${API_BASE_URL}/participant/my-metrics${pidParam}`, { headers });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.detail || `HTTP ${res.status}`);
+        }
+        cachedMetricsData = await res.json();
+        metricsLoaded = true;
+      } catch (err) {
+        panel.innerHTML = `
+          <article class="card panel error" style="padding:24px; text-align:center;">
+            <h4 style="margin:0 0 8px;">Cognitive Metrics Notice</h4>
+            <p style="margin:0 0 14px;">${escapeHtml(err.message || 'Could not load metrics at this time.')}</p>
+            <button class="secondary" id="retryMetricsBtn" type="button">Retry Loading Metrics</button>
+          </article>
+        `;
+        document.getElementById('retryMetricsBtn')?.addEventListener('click', loadAndRenderMetrics);
+        return;
+      }
+    }
+    panel.innerHTML = renderParticipantCognitiveMetricsMarkup(cachedMetricsData);
+    document.getElementById('printParticipantMetricsBtn')?.addEventListener('click', () => {
+      window.print();
+    });
+  };
+
+  const showMetricsTab = () => {
+    if (!countdownPaused) {
+      countdownPaused = true;
+      const pauseBtn = document.getElementById('pauseCountdownBtn');
+      if (pauseBtn) pauseBtn.textContent = 'Resume Countdown';
+      toast.info('Countdown paused while you inspect your metrics.', 'Timer Paused');
+    }
+    const tabMetricsBtn = document.getElementById('tabMetricsBtn');
+    const tabOverviewBtn = document.getElementById('tabOverviewBtn');
+    if (tabMetricsBtn) {
+      tabMetricsBtn.classList.add('primary', 'active');
+      tabMetricsBtn.classList.remove('secondary');
+    }
+    if (tabOverviewBtn) {
+      tabOverviewBtn.classList.remove('primary', 'active');
+      tabOverviewBtn.classList.add('secondary');
+    }
+    const overviewPanel = document.getElementById('completionOverviewPanel');
+    const metricsPanel = document.getElementById('completionMetricsPanel');
+    if (overviewPanel) overviewPanel.style.display = 'none';
+    if (metricsPanel) metricsPanel.style.display = 'block';
+    loadAndRenderMetrics();
+  };
+
+  const showOverviewTab = () => {
+    const tabMetricsBtn = document.getElementById('tabMetricsBtn');
+    const tabOverviewBtn = document.getElementById('tabOverviewBtn');
+    if (tabOverviewBtn) {
+      tabOverviewBtn.classList.add('primary', 'active');
+      tabOverviewBtn.classList.remove('secondary');
+    }
+    if (tabMetricsBtn) {
+      tabMetricsBtn.classList.remove('primary', 'active');
+      tabMetricsBtn.classList.add('secondary');
+    }
+    const overviewPanel = document.getElementById('completionOverviewPanel');
+    const metricsPanel = document.getElementById('completionMetricsPanel');
+    if (overviewPanel) overviewPanel.style.display = 'block';
+    if (metricsPanel) metricsPanel.style.display = 'none';
+  };
+
+  document.getElementById('tabOverviewBtn')?.addEventListener('click', showOverviewTab);
+  document.getElementById('tabMetricsBtn')?.addEventListener('click', showMetricsTab);
+  document.getElementById('openMetricsFromOverviewBtn')?.addEventListener('click', showMetricsTab);
+  document.getElementById('actionViewMetricsBtn')?.addEventListener('click', showMetricsTab);
 
   let returnedToLogin = false;
   const returnToLogin = () => {
@@ -6502,8 +6939,11 @@ window.addEventListener('hashchange', () => {
   } else if (clean === '#/post-workload' || clean === '#/nasa') {
     if (state.participant) renderNasaTlxAssessment(state.endedEarly);
     else renderLogin();
+  } else if (clean === '#/my-metrics') {
+    const ident = state.registeredUser?.username || state.participant?.username || state.participant?.participant_id || '';
+    renderMyMetricsPage(ident);
   } else if (clean === '#/summary') {
-    if (state.participant) renderSummary();
+    if (state.participant) finishAssessment(state.endedEarly);
     else renderLogin();
   } else {
     // Default home / login

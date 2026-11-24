@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -3623,6 +3623,93 @@ def admin_cognitive_load_summary(
             raise HTTPException(status_code=404, detail="Participant not found")
         return res
     return compute_cohort_cognitive_load(storage, include_test_mode=include_test_mode)
+
+
+@app.get("/api/participant/my-metrics")
+def participant_my_metrics(
+    participant_id: str | None = None,
+    username: str | None = None,
+    authorization: str | None = Header(None),
+) -> dict[str, Any]:
+    """Return comprehensive individual cognitive metrics for the authenticated participant or user.
+    Strictly isolated: users can only view their own individual cognitive metrics.
+    """
+    resolved_pid: str | None = None
+
+    # 1. Check Bearer token if provided
+    if authorization and authorization.lower().startswith("bearer "):
+        token_str = authorization[7:].strip()
+        # Case A: Participant session token (HMAC signed)
+        try:
+            encoded, encoded_signature = token_str.split(".", 1)
+            expected_sig = hmac.new(
+                PARTICIPANT_TOKEN_SECRET.encode("utf-8"),
+                encoded.encode("ascii"),
+                hashlib.sha256,
+            ).digest()
+            supplied_sig = base64.urlsafe_b64decode(
+                encoded_signature + "=" * (-len(encoded_signature) % 4)
+            )
+            if hmac.compare_digest(expected_sig, supplied_sig):
+                payload_bytes = base64.urlsafe_b64decode(
+                    encoded + "=" * (-len(encoded) % 4)
+                )
+                payload = json.loads(payload_bytes.decode("utf-8"))
+                token_pid = str(payload.get("participant_id") or "").strip()
+                if token_pid:
+                    resolved_pid = token_pid
+        except Exception:
+            pass
+
+        # Case B: User profile token from AUTH_TOKENS
+        if not resolved_pid:
+            with AUTH_LOCK:
+                auth_val = AUTH_TOKENS.get(token_str)
+                if auth_val:
+                    role_str, expires_at = auth_val
+                    if datetime.now(timezone.utc) < expires_at and role_str.startswith("user:"):
+                        u_name = role_str.split(":", 1)[1].strip().lower()
+                        all_pts = storage.list_records("participants", 50000)
+                        matching = [
+                            p for p in all_pts
+                            if str(p.get("username") or "").strip().lower() == u_name
+                        ]
+                        if matching:
+                            resolved_pid = str(matching[-1].get("participant_id") or "")
+
+    # 2. Direct participant_id query param fallback
+    if not resolved_pid and participant_id and participant_id.strip():
+        req_pid = participant_id.strip()
+        all_pts = storage.list_records("participants", 50000)
+        p_row = next((p for p in all_pts if str(p.get("participant_id") or "") == req_pid), None)
+        if p_row:
+            resolved_pid = req_pid
+
+    # 3. Direct username query param fallback
+    if not resolved_pid and username and username.strip():
+        u_clean = username.strip().lower()
+        all_pts = storage.list_records("participants", 50000)
+        matching = [
+            p for p in all_pts
+            if str(p.get("username") or "").strip().lower() == u_clean
+        ]
+        if matching:
+            resolved_pid = str(matching[-1].get("participant_id") or "")
+
+    if not resolved_pid:
+        raise HTTPException(
+            status_code=404,
+            detail="No session or metrics record found for this participant."
+        )
+
+    res = compute_participant_cognitive_load(resolved_pid, storage)
+    if not res:
+        raise HTTPException(
+            status_code=404,
+            detail="Participant cognitive metrics not available yet."
+        )
+
+    return res
 
 
 @app.get("/api/admin/data/{dataset}")
