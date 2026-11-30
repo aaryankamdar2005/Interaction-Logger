@@ -56,14 +56,39 @@ def compute_participant_cognitive_load(participant_id: str, storage: Any) -> dic
     # Load participant records across subsystems
     sessions = [r for r in storage.list_records("sessions", 5000) if str(r.get("participant_id") or "") == pid]
     answers = [r for r in storage.list_records("answers", 5000) if str(r.get("participant_id") or "") == pid]
-    nasa_rows = [r for r in storage.list_records("nasa_tlx", 500) if str(r.get("participant_id") or "") == pid]
+    nasa_rows = [r for r in storage.list_records("nasa_tlx", 5000) if str(r.get("participant_id") or "") == pid]
     cli_summaries = [
-        r for r in storage.list_records("session_cli_summary", 500)
+        r for r in storage.list_records("session_cli_summary", 5000)
         if str(r.get("participant_id") or r.get("user_id") or "") == pid
     ]
-    monitoring = [r for r in storage.list_records("participant_monitoring", 500) if str(r.get("participant_id") or "") == pid]
+    monitoring = [r for r in storage.list_records("participant_monitoring", 5000) if str(r.get("participant_id") or "") == pid]
     tracking_rows = [r for r in storage.list_records("tracking_data", 50000) if str(r.get("participant_id") or "") == pid]
     facial_rows = [r for r in storage.list_records("facial_expression", 10000) if str(r.get("participant_id") or "") == pid]
+    return _compute_participant_from_preloaded(
+        pid=pid,
+        participant=participant,
+        sessions=sessions,
+        answers=answers,
+        nasa_rows=nasa_rows,
+        cli_summaries=cli_summaries,
+        monitoring=monitoring,
+        tracking_rows=tracking_rows,
+        facial_rows=facial_rows,
+    )
+
+
+def _compute_participant_from_preloaded(
+    pid: str,
+    participant: dict[str, Any],
+    sessions: list[dict[str, Any]],
+    answers: list[dict[str, Any]],
+    nasa_rows: list[dict[str, Any]],
+    cli_summaries: list[dict[str, Any]],
+    monitoring: list[dict[str, Any]],
+    tracking_rows: list[dict[str, Any]],
+    facial_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute comprehensive cognitive load metrics from pre-loaded subsystem rows."""
 
     # Sub-component tracking telemetry
     eye_tracking = [r for r in tracking_rows if r.get("component_type") == "eye_tracking"]
@@ -307,6 +332,15 @@ def compute_participant_cognitive_load(participant_id: str, storage: Any) -> dic
     }
 
 
+def _group_by_pid(rows: list[dict[str, Any]], fallback_user_id: bool = False) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        key = str(row.get("participant_id") or (row.get("user_id") if fallback_user_id else "") or "").strip()
+        if key:
+            grouped[key].append(row)
+    return grouped
+
+
 def compute_cohort_cognitive_load(storage: Any, include_test_mode: bool = True) -> dict[str, Any]:
     """Compute aggregate cognitive load statistics across participants."""
     all_participants = storage.list_records("participants", 5000)
@@ -316,14 +350,35 @@ def compute_cohort_cognitive_load(storage: Any, include_test_mode: bool = True) 
             if str(row.get("test_mode", "false")).lower() not in {"true", "1", "yes"}
         ]
 
+    # Fetch each table once (O(1) DB roundtrips instead of O(N) per participant).
+    sessions_by_pid = _group_by_pid(storage.list_records("sessions", 5000))
+    answers_by_pid = _group_by_pid(storage.list_records("answers", 5000))
+    nasa_by_pid = _group_by_pid(storage.list_records("nasa_tlx", 5000))
+    cli_by_pid = _group_by_pid(storage.list_records("session_cli_summary", 5000), fallback_user_id=True)
+    monitoring_by_pid = _group_by_pid(storage.list_records("participant_monitoring", 5000))
+    tracking_by_pid = _group_by_pid(storage.list_records("tracking_data", 50000))
+    facial_by_pid = _group_by_pid(storage.list_records("facial_expression", 10000))
+
     participant_roster = []
     cli_scores = []
     nasa_scores = []
     strain_counts = {"flow": 0, "moderate": 0, "high": 0, "overload": 0}
 
     for p in all_participants:
-        pid = str(p.get("participant_id") or "")
-        summary = compute_participant_cognitive_load(pid, storage)
+        pid = str(p.get("participant_id") or "").strip()
+        if not pid:
+            continue
+        summary = _compute_participant_from_preloaded(
+            pid=pid,
+            participant=p,
+            sessions=sessions_by_pid.get(pid, []),
+            answers=answers_by_pid.get(pid, []),
+            nasa_rows=nasa_by_pid.get(pid, []),
+            cli_summaries=cli_by_pid.get(pid, []),
+            monitoring=monitoring_by_pid.get(pid, []),
+            tracking_rows=tracking_by_pid.get(pid, []),
+            facial_rows=facial_by_pid.get(pid, []),
+        )
         if not summary:
             continue
 

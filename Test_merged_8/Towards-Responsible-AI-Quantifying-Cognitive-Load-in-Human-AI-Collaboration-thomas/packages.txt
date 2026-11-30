@@ -1,0 +1,10 @@
+libgles2
+libgl1
+libegl1
+libglib2.0-0
+libsm6
+libxext6
+libxrender-dev
+libgomp1
+tesseract-ocr
+tesseract-ocr-eng

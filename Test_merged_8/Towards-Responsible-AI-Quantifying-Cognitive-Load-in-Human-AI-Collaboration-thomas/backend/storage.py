@@ -20,6 +20,9 @@ class PostgresStorage:
         self.database_url = database_url
         self._psycopg = psycopg
         self._schema_lock = threading.Lock()
+        self._local = threading.local()
+        self._ensured_schemas: set[tuple[str, tuple[str, ...]]] = set()
+        self._ensured_indexes: set[str] = set()
 
     @staticmethod
     def _serialize(value: Any) -> Any:
@@ -39,19 +42,53 @@ class PostgresStorage:
 
     @contextmanager
     def _connect(self) -> Iterator[Any]:
-        with self._psycopg.connect(self.database_url) as connection:
-            yield connection
+        conn = getattr(self._local, "conn", None)
+        if conn is None or conn.closed:
+            conn = self._psycopg.connect(self.database_url, connect_timeout=10)
+            self._local.conn = conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            try:
+                if not conn.closed:
+                    conn.rollback()
+            except Exception:
+                pass
+            # Reset connection if transport broke so next call opens a fresh one.
+            try:
+                if not conn.closed:
+                    conn.close()
+            except Exception:
+                pass
+            self._local.conn = None
+            raise
 
     def _ensure_table(self, cursor: Any, table: str, fields: list[str]) -> None:
-        quoted_table = self._identifier(table)
-        quoted_fields = [self._identifier(field) for field in fields]
-        columns = ", ".join(f"{field} TEXT" for field in quoted_fields)
-        cursor.execute(
-            f"CREATE TABLE IF NOT EXISTS {quoted_table} "
-            f"(id BIGSERIAL PRIMARY KEY, {columns})"
-        )
-        for field in quoted_fields:
-            cursor.execute(f"ALTER TABLE {quoted_table} ADD COLUMN IF NOT EXISTS {field} TEXT")
+        schema_key = (table, tuple(fields))
+        if schema_key in self._ensured_schemas:
+            return
+        with self._schema_lock:
+            if schema_key in self._ensured_schemas:
+                return
+            quoted_table = self._identifier(table)
+            quoted_fields = [self._identifier(field) for field in fields]
+            columns = ", ".join(f"{field} TEXT" for field in quoted_fields)
+            cursor.execute(
+                f"CREATE TABLE IF NOT EXISTS {quoted_table} "
+                f"(id BIGSERIAL PRIMARY KEY, {columns})"
+            )
+            cursor.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = %s",
+                (table,),
+            )
+            existing_cols = {row[0] for row in cursor.fetchall()}
+            missing = [field for field in fields if field not in existing_cols]
+            if missing:
+                add_clauses = ", ".join(f"ADD COLUMN IF NOT EXISTS {self._identifier(f)} TEXT" for f in missing)
+                cursor.execute(f"ALTER TABLE {quoted_table} {add_clauses}")
+            self._ensured_schemas.add(schema_key)
 
     def append(self, table: str, fieldnames: Iterable[str], record: dict[str, Any]) -> None:
         table_name = table.removesuffix(".csv")
@@ -59,7 +96,7 @@ class PostgresStorage:
         values = [self._serialize(record.get(field, "")) for field in fields]
         quoted_table = self._identifier(table_name)
         quoted_fields = [self._identifier(field) for field in fields]
-        with self._schema_lock, self._connect() as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._ensure_table(cursor, table_name, fields)
                 placeholders = ", ".join("%s" for _ in fields)
@@ -71,9 +108,12 @@ class PostgresStorage:
     def ensure_table(self, table: str, fields: Iterable[str]) -> None:
         """Create a PostgreSQL table and any missing columns without inserting data."""
         table_name = table.removesuffix(".csv")
-        with self._schema_lock, self._connect() as connection:
+        fields_list = list(fields)
+        if (table_name, tuple(fields_list)) in self._ensured_schemas:
+            return
+        with self._connect() as connection:
             with connection.cursor() as cursor:
-                self._ensure_table(cursor, table_name, list(fields))
+                self._ensure_table(cursor, table_name, fields_list)
 
     def add_column(self, table: str, field: str, sql_type: str = "TEXT") -> None:
         """Add one validated application-defined column to a table."""
@@ -106,7 +146,7 @@ class PostgresStorage:
         where_fields = list(conditions)
         quoted_set = [self._identifier(field) for field in set_fields]
         quoted_where = [self._identifier(field) for field in where_fields]
-        with self._schema_lock, self._connect() as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._ensure_table(cursor, table_name, [*set_fields, *where_fields])
                 assignments = ", ".join(f"{field} = %s" for field in quoted_set)
@@ -125,7 +165,7 @@ class PostgresStorage:
         quoted_table = self._identifier(table_name)
         where_fields = list(conditions)
         quoted_where = [self._identifier(field) for field in where_fields]
-        with self._schema_lock, self._connect() as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._ensure_table(cursor, table_name, where_fields)
                 predicates = " AND ".join(f"{field} = %s" for field in quoted_where)
@@ -137,7 +177,7 @@ class PostgresStorage:
 
     def table_columns(self, table: str) -> list[str]:
         table_name = table.removesuffix(".csv")
-        with self._psycopg.connect(self.database_url) as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT column_name FROM information_schema.columns "
@@ -149,7 +189,7 @@ class PostgresStorage:
 
     def list_tables(self) -> list[str]:
         """Return all application tables in the public PostgreSQL schema."""
-        with self._psycopg.connect(self.database_url) as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT tablename FROM pg_catalog.pg_tables "
@@ -171,15 +211,20 @@ class PostgresStorage:
         quoted_table = self._identifier(table_name)
         quoted_fields = [self._identifier(field) for field in fields]
         conflict_sql = ", ".join(self._identifier(field) for field in conflicts)
-        index_name = self._identifier(f"uq_{table_name}_{'_'.join(conflicts)}")
+        raw_index_name = f"uq_{table_name}_{'_'.join(conflicts)}"
+        index_name = self._identifier(raw_index_name)
         index_predicate = " WHERE \"record_kind\" = 'summary'" if table_name == "tracking_data" else ""
-        with self._schema_lock, self._connect() as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._ensure_table(cursor, table_name, fields)
-                cursor.execute(
-                    f"CREATE UNIQUE INDEX IF NOT EXISTS {index_name} "
-                    f"ON {quoted_table} ({conflict_sql}){index_predicate}"
-                )
+                if raw_index_name not in self._ensured_indexes:
+                    with self._schema_lock:
+                        if raw_index_name not in self._ensured_indexes:
+                            cursor.execute(
+                                f"CREATE UNIQUE INDEX IF NOT EXISTS {index_name} "
+                                f"ON {quoted_table} ({conflict_sql}){index_predicate}"
+                            )
+                            self._ensured_indexes.add(raw_index_name)
                 placeholders = ", ".join("%s" for _ in fields)
                 conflict_set = {self._identifier(field) for field in conflicts}
                 updates = ", ".join(
@@ -222,7 +267,7 @@ class PostgresStorage:
                 return f"COG{cursor.fetchone()[0]:04d}"
 
     def health_check(self) -> bool:
-        with self._psycopg.connect(self.database_url, connect_timeout=5) as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
                 return cursor.fetchone()[0] == 1
@@ -281,7 +326,7 @@ class PostgresStorage:
         """Return whether the RAG vector column/index can be used."""
         if self.backend != "postgresql":
             return False
-        with self._psycopg.connect(self.database_url) as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')"
@@ -307,8 +352,8 @@ class PostgresStorage:
 
         safe_limit = max(1, min(int(limit), 1000))
         vector_literal = "[" + ",".join(str(float(value)) for value in query_embedding) + "]"
-        with self._psycopg.connect(self.database_url, row_factory=dict_row) as connection:
-            with connection.cursor() as cursor:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     "SELECT *, 1 - (embedding_vector <=> %s::vector) AS vector_similarity "
                     "FROM \"rag_chunks\" "
@@ -321,7 +366,7 @@ class PostgresStorage:
     def set_rag_embedding_vector(self, chunk_id: str, embedding: list[float]) -> None:
         """Populate the typed pgvector column for a newly inserted chunk."""
         vector_literal = "[" + ",".join(str(float(value)) for value in embedding) + "]"
-        with self._psycopg.connect(self.database_url) as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "UPDATE \"rag_chunks\" SET embedding_vector = %s::vector "
@@ -333,8 +378,8 @@ class PostgresStorage:
         table_name = table.removesuffix(".csv")
         quoted_table = self._identifier(table_name)
         from psycopg.rows import dict_row
-        with self._psycopg.connect(self.database_url, row_factory=dict_row) as connection:
-            with connection.cursor() as cursor:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute("SELECT to_regclass(%s)", (f"public.{table_name}",))
                 if cursor.fetchone()["to_regclass"] is None:
                     return []
@@ -344,8 +389,8 @@ class PostgresStorage:
     def execute_readonly(self, query: str, params: Iterable[Any] = (), statement_timeout_ms: int = 5000) -> list[dict[str, Any]]:
         """Execute one validated read-only query and return JSON-friendly rows."""
         from psycopg.rows import dict_row
-        with self._psycopg.connect(self.database_url, row_factory=dict_row) as connection:
-            with connection.cursor() as cursor:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
                 cursor.execute("SET LOCAL statement_timeout = %s", (max(100, int(statement_timeout_ms)),))
                 cursor.execute(query, tuple(params))
@@ -355,7 +400,7 @@ class PostgresStorage:
         """Return the row count for an application table, or zero if absent."""
         table_name = table.removesuffix(".csv")
         quoted_table = self._identifier(table_name)
-        with self._psycopg.connect(self.database_url) as connection:
+        with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT to_regclass(%s)", (f"public.{table_name}",))
                 if cursor.fetchone()[0] is None:
@@ -378,8 +423,8 @@ class PostgresStorage:
         from psycopg.rows import dict_row
         safe_limit = max(1, min(int(limit), 500))
         safe_offset = max(0, int(offset))
-        with self._psycopg.connect(self.database_url, row_factory=dict_row) as connection:
-            with connection.cursor() as cursor:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute("SELECT to_regclass(%s)", (f"public.{table_name}",))
                 if cursor.fetchone()["to_regclass"] is None:
                     return [], 0

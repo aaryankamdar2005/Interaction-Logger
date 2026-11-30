@@ -5,7 +5,8 @@ try {
   BACKEND_URL_FROM_ENV = import.meta.env.BACKEND_URL;
 } catch (e) {
   // Ignore
-}
+} 
+// ddfd
 const API_BASE_URL = BACKEND_URL_FROM_ENV ? `${BACKEND_URL_FROM_ENV}/api` : '/api';
 const DEFAULT_TASKS = PREDEFINED_TASKS;
 
@@ -1215,12 +1216,12 @@ function renderLogin() {
 
             <div class="grid-2">
               <div class="field">
-                <label>Username *</label>
-                <input id="regUsername" placeholder="e.g. alex_ai" required autocomplete="username" />
+                <label>Username * <small style="color:var(--muted);">(min 3 chars)</small></label>
+                <input id="regUsername" placeholder="e.g. alex_ai" minlength="3" required autocomplete="username" />
               </div>
               <div class="field">
-                <label>Password *</label>
-                <input id="regPassword" type="password" placeholder="Create password" required autocomplete="new-password" />
+                <label>Password * <small style="color:var(--muted);">(min 3 chars)</small></label>
+                <input id="regPassword" type="password" placeholder="Create password" minlength="3" required autocomplete="new-password" />
               </div>
             </div>
 
@@ -1409,6 +1410,14 @@ function renderLogin() {
     const errEl = document.getElementById('regError');
     errEl.textContent = '';
 
+    if (username.length < 3) {
+      errEl.textContent = 'Username must be at least 3 characters.';
+      return;
+    }
+    if (password.length < 3) {
+      errEl.textContent = 'Password must be at least 3 characters.';
+      return;
+    }
     if (!consent) {
       errEl.textContent = 'Consent is required to continue.';
       return;
@@ -3423,7 +3432,7 @@ async function sendChat() {
     message: text,
     history: state.messages.map(message => ({ ...message }))
   };
-  const assistantMessage = { role: 'assistant', content: 'Searching the web…' };
+  const assistantMessage = { role: 'assistant', content: 'Connecting to AI…' };
   state.messages.push(assistantMessage);
   state.chatStreaming = true;
   state.chatStopRequested = false;
@@ -4951,6 +4960,16 @@ async function refreshDashboard() {
       headers: { Authorization: `Bearer ${state.authToken}` }
     });
     const data = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      const expiredRole = state.authRole || 'admin';
+      state.authToken = '';
+      state.authRole = '';
+      sessionStorage.removeItem('cognitrack_auth_token');
+      sessionStorage.removeItem('cognitrack_auth_role');
+      toast.info('Session expired after server restart. Please sign in again.', 'Re-authentication Required');
+      renderRoleLogin(expiredRole);
+      return;
+    }
     if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
     const summary = data.summary;
     const participants = data.participants || [];
